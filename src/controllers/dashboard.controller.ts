@@ -19,7 +19,7 @@ import {
 import { buildStudentRisks } from '../utils/studentRiskStats';
 import { computeBdeMetrics, fetchLeadsForBDE, computeBdeRecovery, tenantFilter as bdeTenantFilter, monthKeyFromDate, buildRecentMonths, buildBdeCommissionConfig, calculateBdeCommission } from '../utils/bdeStats';
 import { buildShiftPayload } from '../utils/shiftTimer';
-import { buildTrainerDashboardPayload } from '../utils/trainerPortal';
+import { buildTrainerDashboardPayload, resolveTrainerByUser } from '../utils/trainerPortal';
 
 function countActiveCourses(
   courses: Array<{ name: string }>,
@@ -403,6 +403,17 @@ export const getDashboardMetrics = async (req: AuthRequest, res: Response) => {
     if (role === 'trainer') {
       const tenantId = req.user?.tenantId;
       const payload = await buildTrainerDashboardPayload(String(userId), tenantId);
+      const resolved = await resolveTrainerByUser(String(userId));
+      const trainerEntityId = resolved?.trainer ? String(resolved.trainer._id) : '';
+      const todayAttendance =
+        trainerEntityId
+          ? await Attendance.findOne({
+              tenantId: tenantId || resolved?.trainer?.tenantId || 'ERP',
+              date: new Date().toISOString().split('T')[0],
+              type: 'trainer',
+              entityId: trainerEntityId,
+            })
+          : null;
 
       return res.status(200).json({
         profile: payload.profile,
@@ -410,6 +421,7 @@ export const getDashboardMetrics = async (req: AuthRequest, res: Response) => {
         schedules: payload.schedules,
         watchlist: payload.watchlist,
         batches: payload.batches,
+        attendance: todayAttendance ? buildShiftPayload(todayAttendance.toObject()) : null,
       });
     }
 

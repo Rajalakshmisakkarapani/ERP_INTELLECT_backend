@@ -4,7 +4,20 @@ import jwt from 'jsonwebtoken';
 import User from '../models/User';
 import Student from '../models/Student';
 import HREmployee from '../models/HREmployee';
+import BDEProfile from '../models/BDEProfile';
 import { getCenterByTenant, isFeatureEnabled } from '../utils/centerPolicy';
+
+async function assertBdeLoginAllowed(userId: string) {
+  const profile = await BDEProfile.findOne({ userId });
+  if (profile && profile.status === 'inactive') {
+    return {
+      ok: false as const,
+      message: 'Your BDE account is inactive. Login has been disabled. Please contact your institute owner.',
+    };
+  }
+  // No profile yet — allow (legacy); status defaults to active when created.
+  return { ok: true as const };
+}
 
 const SUPER_ADMIN = {
   name: "Sanjay",
@@ -59,6 +72,14 @@ export const me = async (req: Request, res: Response) => {
     const decoded = jwt.verify(token, process.env.JWT_SECRET || 'fallback_secret') as { id: string };
     const user = await User.findById(decoded.id).select('-password');
     if (!user) return res.status(401).json({ message: 'User not found' });
+
+    if (user.role === 'bde') {
+      const access = await assertBdeLoginAllowed(String(user._id));
+      if (!access.ok) {
+        return res.status(403).json({ message: access.message, code: 'ACCESS_DENIED' });
+      }
+    }
+
     res.status(200).json({ user: { id: user._id, name: user.name, email: user.email, role: user.role, avatar: user.avatar, tenantId: user.tenantId } });
   } catch {
     res.status(401).json({ message: 'Invalid token' });
@@ -124,6 +145,16 @@ export const login = async (req: Request, res: Response) => {
       if (!employee || employee.status === 'exited') {
         return res.status(403).json({
           message: 'Your employee account is inactive. Please contact HR.',
+          code: 'ACCESS_DENIED',
+        });
+      }
+    }
+
+    if (user.role === 'bde') {
+      const access = await assertBdeLoginAllowed(String(user._id));
+      if (!access.ok) {
+        return res.status(403).json({
+          message: access.message,
           code: 'ACCESS_DENIED',
         });
       }

@@ -87,6 +87,11 @@ export function buildShiftPayload(
   const shiftStatus = deriveShiftStatus(normalized);
   const workedSeconds = computeWorkedSeconds(normalized);
 
+  const raw = record as ShiftFields & {
+    loginLocation?: unknown;
+    logoutLocation?: unknown;
+  };
+
   return {
     id: record._id ?? record.id,
     entityId: record.entityId,
@@ -101,5 +106,7 @@ export function buildShiftPayload(
     pausedAt: normalized.pausedAt,
     totalPausedSeconds: normalized.totalPausedSeconds ?? 0,
     workedSeconds,
+    loginLocation: raw.loginLocation ?? null,
+    logoutLocation: raw.logoutLocation ?? null,
   };
 }

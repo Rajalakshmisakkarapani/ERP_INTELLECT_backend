@@ -93,15 +93,53 @@ export const getBatches = async (req: AuthRequest, res: Response) => {
   }
 };
 
+let batchCodeIndexSynced = false;
+async function ensureBatchCodeIndex() {
+  if (batchCodeIndexSynced) return;
+  try {
+    // Drop legacy global unique on `code` so codes are unique per tenant only.
+    await Batch.collection.dropIndex('code_1');
+  } catch {
+    // Index may not exist — ignore.
+  }
+  try {
+    await Batch.syncIndexes();
+  } catch (err) {
+    console.warn('Batch index sync warning:', err);
+  }
+  batchCodeIndexSynced = true;
+}
+
 export const createBatch = async (req: AuthRequest, res: Response) => {
   try {
     if (req.user?.role === 'trainer') {
       return res.status(403).json({ message: 'Trainers cannot create batches.' });
     }
 
+    await ensureBatchCodeIndex();
+
     const batchData = { ...req.body };
+    if (typeof batchData.code === 'string') {
+      batchData.code = batchData.code.trim();
+    }
+    if (typeof batchData.schedule === 'string') {
+      batchData.schedule = batchData.schedule.trim();
+    }
     if (req.user?.tenantId && !batchData.tenantId) {
       batchData.tenantId = req.user.tenantId;
+    }
+
+    if (!batchData.code) {
+      return res.status(400).json({ message: 'Batch code is required.' });
+    }
+    if (!batchData.courseName) {
+      return res.status(400).json({ message: 'Course program is required.' });
+    }
+    if (!batchData.trainerName) {
+      return res.status(400).json({ message: 'Assigned trainer is required.' });
+    }
+    if (!batchData.schedule) {
+      return res.status(400).json({ message: 'Weekly timetable is required.' });
     }
 
     if (!batchData.studentLmsAccess && Array.isArray(batchData.studentNames)) {
@@ -117,7 +155,7 @@ export const createBatch = async (req: AuthRequest, res: Response) => {
   } catch (error: any) {
     console.error('Error creating batch:', error);
     if (error.code === 11000 || (error.errorResponse && error.errorResponse.code === 11000)) {
-      return res.status(400).json({ message: 'A training batch with this Batch Code already exists.' });
+      return res.status(400).json({ message: 'A training batch with this Batch Code already exists for this institute.' });
     }
     res.status(400).json({ message: error.message || 'Error creating batch', error });
   }
@@ -300,6 +338,146 @@ export const updateBatchStudentRemarks = async (req: AuthRequest, res: Response)
   } catch (error) {
     console.error('Error updating batch student remarks:', error);
     res.status(500).json({ message: 'Error updating batch remarks', error });
+  }
+};
+
+export const issueBatchCertificates = async (req: AuthRequest, res: Response) => {
+  try {
+    if (!req.user || !['owner', 'trainer', 'super_admin'].includes(req.user.role)) {
+      return res.status(403).json({ message: 'Only owners and trainers can issue certificates.' });
+    }
+
+    const { id } = req.params;
+    const { studentNames, model } = req.body as {
+      studentNames?: string[];
+      model?: string;
+    };
+
+    if (!Array.isArray(studentNames) || studentNames.length === 0) {
+      return res.status(400).json({ message: 'studentNames must be a non-empty array.' });
+    }
+
+    const batch = await Batch.findById(id);
+    if (!batch) {
+      return res.status(404).json({ message: 'Batch not found' });
+    }
+
+    if (!(await trainerOwnsBatch(req, batch))) {
+      return res.status(403).json({ message: 'You can only issue certificates for your assigned batches.' });
+    }
+
+    if (batch.status !== 'completed') {
+      return res.status(400).json({
+        message: 'Mark the batch as completed before issuing certificates.',
+      });
+    }
+
+    const issuedMap =
+      batch.issuedCertificates instanceof Map
+        ? new Map(batch.issuedCertificates)
+        : new Map(
+            Object.entries(
+              (batch.issuedCertificates as Record<string, { issuedAt: string; hash?: string; model?: string }>) ||
+                {}
+            )
+          );
+
+    const issuedAt = new Date().toISOString();
+    const issuedNames: string[] = [];
+
+    for (const rawName of studentNames) {
+      const matchedName = findBatchStudentName(batch, String(rawName || ''));
+      if (!matchedName) continue;
+
+      const norm = `${matchedName.trim().toLowerCase()}::${(batch.code || '').trim().toLowerCase()}`;
+      let hash = 0;
+      for (let i = 0; i < norm.length; i++) {
+        hash = (hash << 5) - hash + norm.charCodeAt(i);
+        hash |= 0;
+      }
+      const hex = Math.abs(hash).toString(16).padStart(12, 'a');
+      const certHash = `${hex.slice(0, 4)}-${hex.slice(4, 8)}-${hex.slice(8, 12)}`;
+
+      issuedMap.set(matchedName, {
+        issuedAt,
+        hash: certHash,
+        ...(model ? { model } : {}),
+      });
+      issuedNames.push(matchedName);
+    }
+
+    if (issuedNames.length === 0) {
+      return res.status(400).json({ message: 'No matching enrolled students to issue certificates for.' });
+    }
+
+    batch.issuedCertificates = issuedMap as any;
+    await batch.save();
+
+    res.status(200).json(formatBatch(batch));
+  } catch (error) {
+    console.error('Error issuing batch certificates:', error);
+    res.status(500).json({ message: 'Error issuing certificates', error });
+  }
+};
+
+export const revokeBatchCertificates = async (req: AuthRequest, res: Response) => {
+  try {
+    if (!req.user || !['owner', 'trainer', 'super_admin'].includes(req.user.role)) {
+      return res.status(403).json({ message: 'Only owners and trainers can revoke certificates.' });
+    }
+
+    const { id } = req.params;
+    const { studentNames } = req.body as { studentNames?: string[] };
+
+    if (!Array.isArray(studentNames) || studentNames.length === 0) {
+      return res.status(400).json({ message: 'studentNames must be a non-empty array.' });
+    }
+
+    const batch = await Batch.findById(id);
+    if (!batch) {
+      return res.status(404).json({ message: 'Batch not found' });
+    }
+
+    if (!(await trainerOwnsBatch(req, batch))) {
+      return res.status(403).json({ message: 'You can only revoke certificates for your assigned batches.' });
+    }
+
+    const issuedMap =
+      batch.issuedCertificates instanceof Map
+        ? new Map(batch.issuedCertificates)
+        : new Map(
+            Object.entries(
+              (batch.issuedCertificates as Record<string, { issuedAt: string; hash?: string; model?: string }>) ||
+                {}
+            )
+          );
+
+    const revokedNames: string[] = [];
+    for (const rawName of studentNames) {
+      const matchedName = findBatchStudentName(batch, String(rawName || ''));
+      if (!matchedName) continue;
+
+      // Also clear any case-variant keys that may exist
+      const normalized = matchedName.trim().toLowerCase();
+      for (const key of Array.from(issuedMap.keys())) {
+        if (String(key).trim().toLowerCase() === normalized) {
+          issuedMap.delete(key);
+        }
+      }
+      revokedNames.push(matchedName);
+    }
+
+    if (revokedNames.length === 0) {
+      return res.status(400).json({ message: 'No matching enrolled students to revoke certificates for.' });
+    }
+
+    batch.issuedCertificates = issuedMap as any;
+    await batch.save();
+
+    res.status(200).json(formatBatch(batch));
+  } catch (error) {
+    console.error('Error revoking batch certificates:', error);
+    res.status(500).json({ message: 'Error revoking certificates', error });
   }
 };
 

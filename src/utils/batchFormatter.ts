@@ -27,6 +27,19 @@ function mapStudentRemarks(batch: IBatch): Record<string, string> {
   return remarks as Record<string, string>;
 }
 
+function mapIssuedCertificates(
+  batch: IBatch
+): Record<string, { issuedAt: string; hash?: string; model?: string }> {
+  const issued = batch.issuedCertificates;
+  if (!issued) return {};
+
+  if (issued instanceof Map) {
+    return Object.fromEntries(issued.entries());
+  }
+
+  return issued as Record<string, { issuedAt: string; hash?: string; model?: string }>;
+}
+
 export function formatBatch(batch: IBatch) {
   const obj = batch.toObject();
   return {
@@ -61,6 +74,7 @@ export function formatBatch(batch: IBatch) {
     lmsPortalAccess: obj.lmsPortalAccess !== false,
     studentLmsAccess: mapStudentLmsAccess(batch),
     studentRemarks: mapStudentRemarks(batch),
+    issuedCertificates: mapIssuedCertificates(batch),
     lmsContent: obj.lmsContent || {},
   };
 }

@@ -120,7 +120,7 @@ export const getAttendance = async (req: AuthRequest, res: Response) => {
     res.status(200).json(
       records.map((r) => {
         const base = { ...r.toObject(), id: r._id };
-        if (r.type === 'bde') {
+        if (r.type === 'bde' || r.type === 'trainer') {
           return buildShiftPayload(base);
         }
         return base;
@@ -194,7 +194,7 @@ export const saveAttendance = async (req: AuthRequest, res: Response) => {
     res.status(200).json(
       savedRecords.map((r) => {
         const payload = { ...r!.toObject(), id: r!._id };
-        if (type === 'bde') return buildShiftPayload(payload);
+        if (type === 'bde' || type === 'trainer') return buildShiftPayload(payload);
         return payload;
       })
     );

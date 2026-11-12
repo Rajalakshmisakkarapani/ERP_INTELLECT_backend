@@ -1,5 +1,13 @@
 import mongoose, { Document, Schema } from 'mongoose';
 
+export interface IPunchLocation {
+  latitude: number;
+  longitude: number;
+  accuracy?: number;
+  address?: string;
+  capturedAt?: string;
+}
+
 export interface IAttendance extends Document {
   tenantId: string;
   date: string; // YYYY-MM-DD
@@ -15,7 +23,20 @@ export interface IAttendance extends Document {
   pausedAt?: string;
   totalPausedSeconds?: number;
   workMode?: 'office' | 'remote' | 'field';
+  loginLocation?: IPunchLocation;
+  logoutLocation?: IPunchLocation;
 }
+
+const PunchLocationSchema = new Schema(
+  {
+    latitude: { type: Number, required: true },
+    longitude: { type: Number, required: true },
+    accuracy: { type: Number },
+    address: { type: String },
+    capturedAt: { type: String },
+  },
+  { _id: false }
+);
 
 const AttendanceSchema: Schema = new Schema({
   tenantId: { type: String, required: true },
@@ -32,6 +53,8 @@ const AttendanceSchema: Schema = new Schema({
   pausedAt: { type: String },
   totalPausedSeconds: { type: Number, default: 0 },
   workMode: { type: String, enum: ['office', 'remote', 'field'] },
+  loginLocation: { type: PunchLocationSchema },
+  logoutLocation: { type: PunchLocationSchema },
 }, { timestamps: true });
 
 // Ensure unique index per date, type, and entityId under a tenant

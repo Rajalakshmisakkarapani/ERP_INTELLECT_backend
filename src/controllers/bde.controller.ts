@@ -3,7 +3,6 @@ import Lead from '../models/Lead';
 import BDETask from '../models/BDETask';
 import FollowUp from '../models/FollowUp';
 import CallLog from '../models/CallLog';
-import Attendance from '../models/Attendance';
 import User from '../models/User';
 import { AuthRequest } from '../middleware/auth.middleware';
 import {
@@ -23,11 +22,9 @@ import BDEProfile from '../models/BDEProfile';
 import Center from '../models/Center';
 import HRPayroll from '../models/HRPayroll';
 import { LeadStage } from '../models/Lead';
-import { buildShiftPayload, formatShiftTime } from '../utils/shiftTimer';
 import { assertFeature } from '../utils/centerPolicy';
 import { queueOutreachForLead } from '../services/leadChatbot/outreach.service';
-
-type ShiftAction = 'login' | 'pause' | 'resume' | 'logout';
+import { punchStaffShift, resetStaffShift, type ShiftAction } from '../utils/shiftPunch';
 
 export const getLeads = async (req: AuthRequest, res: Response) => {
   try {
@@ -499,106 +496,22 @@ export const updateTaskStatus = async (req: AuthRequest, res: Response) => {
 
 export const punchAttendance = async (req: AuthRequest, res: Response) => {
   try {
-    const { action } = req.body as { action: ShiftAction };
-    if (!action || !['login', 'pause', 'resume', 'logout'].includes(action)) {
-      return res.status(400).json({ message: 'action must be login, pause, resume, or logout' });
-    }
-
+    const { action, location: locationRaw } = req.body as { action: ShiftAction; location?: unknown };
     const userId = String(req.user?.id);
     const tenantId = req.user?.tenantId || 'ERP';
     const user = await User.findById(userId);
-    const today = new Date().toISOString().split('T')[0];
-    const now = new Date();
-    const nowIso = now.toISOString();
-    const nowLabel = formatShiftTime(now);
 
-    const filter = { tenantId, date: today, type: 'bde' as const, entityId: userId };
+    const result = await punchStaffShift({
+      action,
+      type: 'bde',
+      entityId: userId,
+      tenantId,
+      userId,
+      name: user?.name || 'BDE',
+      locationRaw,
+    });
 
-    if (action === 'login') {
-      const existing = await Attendance.findOne(filter);
-      if (existing?.shiftStatus === 'finished' || existing?.logoutAt) {
-        return res.status(400).json({ message: 'Shift already completed for today' });
-      }
-
-      const record = await Attendance.findOneAndUpdate(
-        filter,
-        {
-          name: user?.name || 'BDE',
-          status: 'present',
-          shiftStatus: 'active',
-          loginAt: nowIso,
-          loginTime: nowLabel,
-          logoutAt: null,
-          logoutTime: null,
-          pausedAt: null,
-          totalPausedSeconds: existing?.totalPausedSeconds ?? 0,
-        },
-        { upsert: true, returnDocument: 'after' }
-      );
-
-      return res.status(200).json(buildShiftPayload(record.toObject()));
-    }
-
-    const record = await Attendance.findOne(filter);
-    if (!record?.loginAt) {
-      return res.status(400).json({ message: 'Punch in before using pause or logout' });
-    }
-
-    if (record.shiftStatus === 'finished' || record.logoutAt) {
-      return res.status(400).json({ message: 'Shift already completed for today' });
-    }
-
-    if (action === 'pause') {
-      if (record.shiftStatus === 'paused') {
-        return res.status(400).json({ message: 'Shift is already paused' });
-      }
-
-      const updated = await Attendance.findOneAndUpdate(
-        filter,
-        { shiftStatus: 'paused', pausedAt: nowIso },
-        { returnDocument: 'after' }
-      );
-
-      return res.status(200).json(buildShiftPayload(updated!.toObject()));
-    }
-
-    if (action === 'resume') {
-      if (record.shiftStatus !== 'paused' || !record.pausedAt) {
-        return res.status(400).json({ message: 'Shift is not paused' });
-      }
-
-      const pauseDuration = Math.floor((now.getTime() - new Date(record.pausedAt).getTime()) / 1000);
-      const updated = await Attendance.findOneAndUpdate(
-        filter,
-        {
-          shiftStatus: 'active',
-          pausedAt: null,
-          totalPausedSeconds: (record.totalPausedSeconds ?? 0) + pauseDuration,
-        },
-        { returnDocument: 'after' }
-      );
-
-      return res.status(200).json(buildShiftPayload(updated!.toObject()));
-    }
-
-    let totalPaused = record.totalPausedSeconds ?? 0;
-    if (record.shiftStatus === 'paused' && record.pausedAt) {
-      totalPaused += Math.floor((now.getTime() - new Date(record.pausedAt).getTime()) / 1000);
-    }
-
-    const updated = await Attendance.findOneAndUpdate(
-      filter,
-      {
-        shiftStatus: 'finished',
-        logoutAt: nowIso,
-        logoutTime: nowLabel,
-        pausedAt: null,
-        totalPausedSeconds: totalPaused,
-      },
-      { returnDocument: 'after' }
-    );
-
-    return res.status(200).json(buildShiftPayload(updated!.toObject()));
+    return res.status(result.status).json(result.body);
   } catch (error) {
     res.status(400).json({ message: 'Error updating attendance', error });
   }
@@ -608,16 +521,8 @@ export const resetShiftAttendance = async (req: AuthRequest, res: Response) => {
   try {
     const userId = String(req.user?.id);
     const tenantId = req.user?.tenantId || 'ERP';
-    const today = new Date().toISOString().split('T')[0];
-
-    await Attendance.deleteOne({
-      tenantId,
-      date: today,
-      type: 'bde',
-      entityId: userId,
-    });
-
-    return res.status(200).json({ message: 'Shift reset successfully', attendance: null });
+    const body = await resetStaffShift({ type: 'bde', entityId: userId, tenantId });
+    return res.status(200).json(body);
   } catch (error) {
     res.status(400).json({ message: 'Error resetting shift', error });
   }

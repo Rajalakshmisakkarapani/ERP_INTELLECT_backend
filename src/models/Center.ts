@@ -78,6 +78,8 @@ export interface ICenter extends Document {
   allowLateAttendanceMarking?: boolean;
   geofenceEnabled?: boolean;
   geofenceRadiusMeters?: number;
+  /** When true, punch in/out requires GPS and must be within an approved work location. */
+  locationPunchEnabled?: boolean;
   sessionTimeoutMinutes?: number;
   passwordMinLength?: number;
   requireOwnerTwoFactor?: boolean;
@@ -178,6 +180,7 @@ const CenterSchema: Schema = new Schema(
     allowLateAttendanceMarking: { type: Boolean, default: true },
     geofenceEnabled: { type: Boolean, default: false },
     geofenceRadiusMeters: { type: Number, default: 200 },
+    locationPunchEnabled: { type: Boolean, default: false },
     sessionTimeoutMinutes: { type: Number, default: 480 },
     passwordMinLength: { type: Number, default: 6 },
     requireOwnerTwoFactor: { type: Boolean, default: false },
